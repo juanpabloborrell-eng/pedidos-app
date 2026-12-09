@@ -149,12 +149,14 @@ function App() {
   const [mostrarResumenProduccion, setMostrarResumenProduccion] = useState(false)
   const [resumenProduccion, setResumenProduccion] = useState([])
   const [fechaHasta, setFechaHasta] = useState('')
+const [sucursalesConPedidos, setSucursalesConPedidos] = useState(null)
   const [sucursales, setSucursales] = useState([])
   const [sucursalFiltro, setSucursalFiltro] = useState('')
     // ESTIMADO DE MEDIAS
 const [estimadoMedias, setEstimadoMedias] = useState(null)
 const [cantidadMedias, setCantidadMedias] = useState('')
 const [sugeridoMedias, setSugeridoMedias] = useState(null)
+const [ultimaSemanaHistorial, setUltimaSemanaHistorial] = useState(null)
 const cantidadMediasEditadaRef = useRef(false)
 const cicloMediasAnteriorRef = useRef('')
 const [fechaEntregaMedias, setFechaEntregaMedias] = useState(null)
@@ -585,7 +587,56 @@ return perfilBase
 
     return data?.nombre || null
   }
+const cargarUltimaSemanaHistorial = async () => {
+  const { data, error } = await supabase
+    .from('historial_medias')
+    .select('fecha_semana')
+    .order('fecha_semana', { ascending: false })
+    .limit(1)
+    .maybeSingle()
 
+  if (error) {
+    console.error('Error consultando historial de medias:', error)
+    return
+  }
+
+  console.log('ULTIMA SEMANA HISTORIAL:', data)
+setUltimaSemanaHistorial(data?.fecha_semana || null)
+}
+useEffect(() => {
+  let vigente = true
+
+  setSucursalesConPedidos(null)
+
+  if (perfil?.role !== 'admin' || !fechaDesde || !fechaHasta || fechaDesde > fechaHasta) {
+    return
+  }
+
+  const consultarPedidos = async () => {
+    const { data, error } = await supabase
+      .from('pedidos')
+      .select('sucursal_id')
+      .gte('created_at', `${fechaDesde}T00:00:00`)
+      .lte('created_at', `${fechaHasta}T23:59:59`)
+
+    if (!vigente) return
+
+    if (error) {
+      console.error('Error consultando pedidos:', error)
+      return
+    }
+
+    setSucursalesConPedidos([
+      ...new Set((data || []).map(p => Number(p.sucursal_id)))
+    ])
+  }
+
+  consultarPedidos()
+
+  return () => {
+    vigente = false
+  }
+}, [perfil?.role, fechaDesde, fechaHasta])
   const cargarProductos = async () => {
     const { data, error } = await supabase
       .from('productos')
@@ -873,6 +924,9 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
     const perfilCargado = await cargarPerfil()
     await cargarProductos()
     await cargarSucursales()
+    if (perfilCargado?.role === 'admin') {
+  await cargarUltimaSemanaHistorial()
+}
 
     if (perfilCargado) {
       const nombreSucursal = await cargarNombreSucursal(perfilCargado.sucursal_id)
@@ -1307,6 +1361,41 @@ const fechaSeleccionadaMedias =
     </div>
   </div>
 </div>
+{perfil?.role === 'admin' &&
+  ultimaSemanaHistorial &&
+  Math.floor(
+    (Date.now() - new Date(`${ultimaSemanaHistorial}T00:00:00`).getTime())
+    / 86400000
+  ) > 14 && (
+    <div style={{
+      backgroundColor: '#ffebee',
+      border: '2px solid #c62828',
+      borderRadius: 8,
+      padding: 12,
+      marginBottom: 12,
+      color: '#b71c1c',
+      textAlign: 'center',
+      fontSize: 14,
+    }}>
+      <strong>
+        ⚠️ ATENCIÓN: ACTUALIZAR HISTORIAL DE MEDIAS
+      </strong>
+
+      <div style={{ marginTop: 6 }}>
+        Hace más de 14 días que no se actualiza
+        el historial de medias.
+      </div>
+
+      <div style={{ marginTop: 6 }}>
+        Última semana registrada:{' '}
+        {ultimaSemanaHistorial.split('-').reverse().join('/')}
+      </div>
+
+      <div style={{ marginTop: 6, fontWeight: 'bold' }}>
+        Actualizar el archivo Excel del sugerido de medias.
+      </div>
+    </div>
+)}
       {/* ESTIMADO DE MEDIAS - SUCURSALES */}
 {perfil.role !== 'admin' && fechaEntregaMedias && (
   <div style={styles.card}>
@@ -1455,6 +1544,35 @@ const fechaSeleccionadaMedias =
   Actualizar
 </button>
 </div>
+{(() => {
+  const fecha = fechaConsultaMedias ||
+    estimadosAdmin.map(e => e.fecha_entrega).sort().reverse()[0]
+
+  if (!fecha) return null
+
+  const pendientes = sucursales.filter(s =>
+    !estimadosAdmin.some(e =>
+      Number(e.sucursal_id) === Number(s.id) &&
+      e.fecha_entrega === fecha
+    )
+  )
+
+  return (
+    <div style={{
+      fontSize: 12,
+      lineHeight: 1.4,
+      margin: '4px 0 8px',
+      color: pendientes.length ? '#c62828' : '#2e7d32'
+    }}>
+      <strong>
+        {pendientes.length
+          ? `Pendientes (${pendientes.length}/${sucursales.length}): `
+          : `✓ Carga completa (${sucursales.length}/${sucursales.length})`}
+      </strong>
+      {pendientes.map(s => s.nombre).join(' · ')}
+    </div>
+  )
+})()}
 
 <div style={{
   display: 'grid',
@@ -1685,6 +1803,28 @@ const fecha = fechaSeleccionadaMedias
   </div>
 </div>
 
+{Array.isArray(sucursalesConPedidos) && (() => {
+  const pendientes = sucursales.filter(s =>
+    !sucursalesConPedidos.includes(Number(s.id))
+  )
+
+  return (
+    <div style={{
+      fontSize: 12,
+      lineHeight: 1.4,
+      margin: '4px 0 8px',
+      textAlign: 'center',
+      color: pendientes.length ? '#c62828' : '#2e7d32'
+    }}>
+      <strong>
+        {pendientes.length
+          ? `Pendientes (${pendientes.length}/${sucursales.length}): `
+          : `✓ Carga completa (${sucursales.length}/${sucursales.length})`}
+      </strong>
+      {pendientes.map(s => s.nombre).join(' · ')}
+    </div>
+  )
+})()}
 <select
   value={sucursalFiltro}
   onChange={(e) => setSucursalFiltro(e.target.value)}
