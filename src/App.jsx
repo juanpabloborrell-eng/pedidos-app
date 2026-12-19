@@ -144,12 +144,17 @@ function App() {
   const [editandoIndex, setEditandoIndex] = useState(null)
   const [pedidoConfirmado, setPedidoConfirmado] = useState(false)
   const [ultimoPedidoGuardado, setUltimoPedidoGuardado] = useState(null)
+  const [sucursalPedidoAdmin, setSucursalPedidoAdmin] = useState('')
+  const [guardandoPedido, setGuardandoPedido] = useState(false)
+  const guardandoPedidoRef = useRef(false)
+  const [autoresPedidos, setAutoresPedidos] = useState({})
 
   const [fechaDesde, setFechaDesde] = useState('')
   const [mostrarResumenProduccion, setMostrarResumenProduccion] = useState(false)
   const [resumenProduccion, setResumenProduccion] = useState([])
   const [fechaHasta, setFechaHasta] = useState('')
 const [sucursalesConPedidos, setSucursalesConPedidos] = useState(null)
+const [revisionPedidos, setRevisionPedidos] = useState(0)
   const [sucursales, setSucursales] = useState([])
   const [sucursalFiltro, setSucursalFiltro] = useState('')
     // ESTIMADO DE MEDIAS
@@ -166,6 +171,9 @@ const [limiteEdicionMedias, setLimiteEdicionMedias] = useState(null)
 const [estimadosAdmin, setEstimadosAdmin] = useState([])
 const [fechaConsultaMedias, setFechaConsultaMedias] = useState('')
 const [edicionesMediasAdmin, setEdicionesMediasAdmin] = useState({})
+const [guardandoMediasAdmin, setGuardandoMediasAdmin] = useState(false)
+const guardandoMediasAdminRef = useRef(false)
+const [mensajeMediasAdmin, setMensajeMediasAdmin] = useState('')
 
   const cantidadRef = useRef(null)
   const productoRef = useRef(null)
@@ -443,87 +451,74 @@ const cargarEstimadosAdmin = async () => {
 }
 
 
-const guardarEdicionMediasAdmin = async (sucursalId) => {
-  if (perfil?.role !== 'admin') return
-
-  const valor = edicionesMediasAdmin[sucursalId]
-
-  if (
-    valor === undefined ||
-    valor === '' ||
-    !Number.isInteger(Number(valor)) ||
-    Number(valor) < 0
-  ) {
-    setMensaje('❌ Ingresá una cantidad válida')
-    return
-  }
+const guardarEdicionesMediasAdmin = async () => {
+  if (perfil?.role !== 'admin' || guardandoMediasAdminRef.current) return
 
   const fecha = fechaSeleccionadaMedias
+  const cambios = Object.entries(edicionesMediasAdmin[fecha] || {})
+  if (!fecha || !cambios.length) return
 
-  if (!fecha) {
-    setMensaje('❌ Seleccioná una fecha de recepción')
+  if (cambios.some(([, cambio]) =>
+    !/^\d+$/.test(cambio.valor) ||
+    !Number.isSafeInteger(Number(cambio.valor)) ||
+    Number(cambio.valor) > 2147483647
+  )) {
+    setMensajeMediasAdmin('Ingresá cantidades enteras válidas (0 también cuenta).')
     return
   }
 
-  const estimado = estimadosAdmin.find(
-    (e) =>
-      Number(e.sucursal_id) === Number(sucursalId) &&
-      e.fecha_entrega === fecha
-  )
+  guardandoMediasAdminRef.current = true
+  setGuardandoMediasAdmin(true)
+  setMensajeMediasAdmin('Guardando cambios...')
+  try {
+    const { error } = await supabase.rpc('guardar_medias_admin_app', {
+      p_fecha_entrega: fecha,
+      p_cambios: cambios.map(([sucursalId, cambio]) => ({
+        sucursal_id: Number(sucursalId),
+        cantidad: Number(cambio.valor),
+        id_original: cambio.idOriginal,
+        actualizado_original: cambio.actualizadoOriginal,
+      })),
+    })
+    if (error) throw error
 
-  const ahora = new Date().toISOString()
-
-  let resultado
-
-  if (estimado) {
-    resultado = await supabase
-      .from('estimado_medias')
-      .update({
-        cantidad: Number(valor),
-        actualizado_at: ahora,
-      })
-      .eq('id', estimado.id)
-      .select('id, cantidad')
-  } else {
-    resultado = await supabase
-      .from('estimado_medias')
-      .insert({
-        sucursal_id: sucursalId,
-        fecha_carga: new Date().toLocaleDateString('en-CA', {
-          timeZone: 'America/Argentina/Buenos_Aires',
-        }),
-        fecha_entrega: fecha,
-        cantidad: Number(valor),
-        cargado_at: ahora,
-        actualizado_at: ahora,
-        modificado_admin: true,
-      })
-      .select('id, cantidad')
+    setEdicionesMediasAdmin((anterior) => {
+      const nuevos = { ...anterior }
+      delete nuevos[fecha]
+      return nuevos
+    })
+    await cargarEstimadosAdmin()
+    setMensajeMediasAdmin('✅ Cambios guardados correctamente')
+  } catch (error) {
+    setMensajeMediasAdmin('❌ No se guardaron los cambios: ' + error.message)
+  } finally {
+    guardandoMediasAdminRef.current = false
+    setGuardandoMediasAdmin(false)
   }
+}
 
-  const { data, error } = resultado
-
-  console.log('RESULTADO ESTIMADO ADMIN:', { data, error })
-
-  if (error) {
-    setMensaje(`❌ Error guardando estimado: ${error.message}`)
-    return
-  }
-
-  if (!data || data.length === 0) {
-    setMensaje('❌ No se confirmó el guardado del estimado')
-    return
-  }
-
-  setMensaje('✅ Estimado guardado por administrador')
-
+const cambiarCantidadMediasAdmin = (sucursal, estimado, valor) => {
+  const fecha = fechaSeleccionadaMedias
+  if (!fecha || guardandoMediasAdminRef.current) return
+  // Fija la fecha al empezar a editar, incluso si entra una entrega más reciente.
+  if (!fechaConsultaMedias) setFechaConsultaMedias(fecha)
+  setMensajeMediasAdmin('')
   setEdicionesMediasAdmin((anterior) => {
-    const nuevos = { ...anterior }
-    delete nuevos[sucursalId]
-    return nuevos
+    const cambios = { ...(anterior[fecha] || {}) }
+    const previo = cambios[sucursal.id]
+    const valorOriginal = previo ? previo.valorOriginal : String(estimado?.cantidad ?? '')
+    if (valor === valorOriginal) {
+      delete cambios[sucursal.id]
+    } else {
+      cambios[sucursal.id] = {
+        valor,
+        valorOriginal,
+        idOriginal: previo ? previo.idOriginal : (estimado?.id ?? null),
+        actualizadoOriginal: previo ? previo.actualizadoOriginal : (estimado?.actualizado_at ?? null),
+      }
+    }
+    return { ...anterior, [fecha]: cambios }
   })
-
-  await cargarEstimadosAdmin()
 }
 
   const cargarPerfil = async () => {
@@ -636,7 +631,7 @@ useEffect(() => {
   return () => {
     vigente = false
   }
-}, [perfil?.role, fechaDesde, fechaHasta])
+}, [perfil?.role, fechaDesde, fechaHasta, revisionPedidos])
   const cargarProductos = async () => {
     const { data, error } = await supabase
       .from('productos')
@@ -675,6 +670,7 @@ setProductos(data || [])
         created_at,
         observaciones,
         sucursal_id,
+        usuario_id,
         pedido_detalle (
           id,
           codigo,
@@ -691,6 +687,17 @@ setProductos(data || [])
     }
 
     setHistorial(data || [])
+    // usuario_id identifica al usuario real que confirmó el pedido.
+    const idsAutores = [...new Set((data || []).map(p => p.usuario_id).filter(Boolean))]
+    if (idsAutores.length) {
+      const { data: autores, error: errorAutores } = await supabase
+        .from('profiles')
+        .select('id, usuario, role')
+        .in('id', idsAutores)
+      if (!errorAutores) {
+        setAutoresPedidos(Object.fromEntries((autores || []).map(p => [p.id, p])))
+      }
+    }
   }
 
   const generarResumenProduccion = async () => {
@@ -953,6 +960,16 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
     setHistorial([])
     setPedidoConfirmado(false)
     setUltimoPedidoGuardado(null)
+    setSucursalPedidoAdmin('')
+    setAutoresPedidos({})
+    setEdicionesMediasAdmin({})
+    setFechaConsultaMedias('')
+    setEstimadosAdmin([])
+    setMensajeMediasAdmin('')
+    setProductoSeleccionado('')
+    setCantidad('')
+    setObservaciones('')
+    setEditandoIndex(null)
     setMensaje('Sesión cerrada')
   }
 
@@ -964,7 +981,25 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
     setEditandoIndex(null)
     setPedidoConfirmado(false)
     setUltimoPedidoGuardado(null)
+    setSucursalPedidoAdmin('')
     setMensaje('')
+  }
+
+  const esAdmin = perfil?.role === 'admin'
+  const sucursalDestinoId = esAdmin ? sucursalPedidoAdmin : perfil?.sucursal_id
+  const sucursalDestino = sucursales.find(s => String(s.id) === String(sucursalDestinoId))
+  const nombreSucursalDestino = sucursalDestino?.nombre || (!esAdmin ? perfil?.sucursales?.nombre : '')
+  const productosPermitidos = productos.filter(p => {
+    if (![62, 592].includes(Number(p.codigo))) return true
+    return ['salto', 'pergamino'].includes(nombreSucursalDestino?.trim().toLowerCase())
+  })
+  const cambiarSucursalPedidoAdmin = (valor) => {
+    if (guardandoPedidoRef.current || pedidoConfirmado) return
+    if (items.length || productoSeleccionado || cantidad !== '' || observaciones.trim()) {
+      if (!window.confirm('Cambiar de sucursal descartará el pedido que estás cargando. ¿Continuar?')) return
+    }
+    limpiarPedidoActual()
+    setSucursalPedidoAdmin(valor)
   }
 
   const onSeleccionProducto = (valor) => {
@@ -984,12 +1019,17 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
       return
     }
 
-    if (!productoSeleccionado || cantidad === '' || Number(cantidad) < 0) {
+    if (guardandoPedidoRef.current) return
+    if (!sucursalDestinoId || (esAdmin && !sucursalDestino)) {
+      setMensaje('❌ Elegí la sucursal para este pedido')
+      return
+    }
+    if (!productoSeleccionado || cantidad.trim() === '' || !Number.isFinite(Number(cantidad)) || Number(cantidad) < 0) {
   setMensaje('❌ Elegí producto y cantidad válida')
   return
 }
 
-    const producto = productos.find((p) => String(p.id) === productoSeleccionado)
+    const producto = productosPermitidos.find((p) => String(p.id) === productoSeleccionado)
 
     if (!producto) {
       setMensaje('❌ Producto no encontrado')
@@ -1081,72 +1121,58 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
   }
 
   const confirmarPedido = async () => {
+    if (guardandoPedidoRef.current || pedidoConfirmado) return
     if (!perfil) {
       setMensaje('❌ No hay perfil cargado')
       return
     }
-
+    if (!sucursalDestinoId || !nombreSucursalDestino || (esAdmin && !sucursalDestino)) {
+      setMensaje('❌ Elegí la sucursal para este pedido')
+      return
+    }
     if (items.length === 0) {
       setMensaje('❌ No hay items para guardar')
       return
     }
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser()
-
-    if (!user) {
-      setMensaje('❌ Usuario no autenticado')
+    if (items.some(item => !productosPermitidos.some(p => String(p.id) === String(item.producto_id)))) {
+      setMensaje('❌ Hay artículos no permitidos para esta sucursal')
       return
     }
+    if (esAdmin && !window.confirm('¿Confirmar un pedido para ' + nombreSucursalDestino + '? Se sumará a los pedidos de esa sucursal.')) return
 
+    guardandoPedidoRef.current = true
+    setGuardandoPedido(true)
     setMensaje('Guardando pedido...')
-
-    const { data: pedido, error: errorPedido } = await supabase
-      .from('pedidos')
-      .insert({
-        usuario_id: user.id,
-        sucursal_id: perfil.sucursal_id,
-        observaciones,
-        estado: 'confirmado',
+    try {
+      const { data: pedido, error } = await supabase.rpc('guardar_pedido_app', {
+        p_sucursal_id: Number(sucursalDestinoId),
+        p_observaciones: observaciones,
+        p_items: items.map(item => ({
+          producto_id: item.producto_id,
+          cantidad: item.cantidad,
+        })),
       })
-      .select()
-      .single()
+      if (error) throw error
+      if (!pedido?.id) throw new Error('El servidor no confirmó el pedido')
 
-    if (errorPedido) {
-      console.error(errorPedido)
-      setMensaje('❌ Error guardando cabecera del pedido')
-      return
+      setPedidoConfirmado(true)
+      setRevisionPedidos(v => v + 1)
+      setUltimoPedidoGuardado({
+        id: pedido.id,
+        created_at: pedido.created_at,
+        sucursal: nombreSucursalDestino,
+        usuario: perfil.usuario,
+        observaciones,
+        items: [...items],
+      })
+      setMensaje('✅ Pedido confirmado para ' + nombreSucursalDestino + '. ID: ' + pedido.id)
+      await cargarHistorial()
+    } catch (error) {
+      setMensaje('❌ Error guardando pedido: ' + error.message)
+    } finally {
+      guardandoPedidoRef.current = false
+      setGuardandoPedido(false)
     }
-
-    const detalle = items.map((item) => ({
-      pedido_id: pedido.id,
-      producto_id: item.producto_id,
-      codigo: item.codigo,
-      articulo: item.articulo,
-      cantidad: item.cantidad,
-    }))
-
-    const { error: errorDetalle } = await supabase
-      .from('pedido_detalle')
-      .insert(detalle)
-
-    if (errorDetalle) {
-      console.error(errorDetalle)
-      setMensaje('❌ Error guardando detalle del pedido')
-      return
-    }
-
-    setPedidoConfirmado(true)
-    setUltimoPedidoGuardado({
-      id: pedido.id,
-      created_at: pedido.created_at,
-      observaciones,
-      items: [...items],
-    })
-    setMensaje(`✅ Pedido confirmado. ID: ${pedido.id}`)
-
-    await cargarHistorial()
   }
 
   const exportarUltimoPedidoExcel = () => {
@@ -1158,8 +1184,8 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
     const filas = ultimoPedidoGuardado.items.map((item) => ({
       pedido_id: ultimoPedidoGuardado.id,
       fecha: new Date(ultimoPedidoGuardado.created_at).toLocaleString(),
-      sucursal: perfil.sucursales.nombre,
-      usuario: perfil.usuario,
+      sucursal: ultimoPedidoGuardado.sucursal,
+      usuario: ultimoPedidoGuardado.usuario,
       codigo: item.codigo,
       articulo: item.articulo,
       cantidad: item.cantidad,
@@ -1181,9 +1207,9 @@ XLSX.utils.book_append_sheet(workbook, worksheetDetalle, 'Detalle')
     }
 
     const texto = [
-      `PEDIDO CONFIRMADO - ${perfil.sucursales.nombre}`,
+      `PEDIDO CONFIRMADO - ${ultimoPedidoGuardado.sucursal}`,
       `Pedido ID: ${ultimoPedidoGuardado.id}`,
-      `Usuario: ${perfil.usuario}`,
+      `Usuario: ${ultimoPedidoGuardado.usuario}`,
       '',
       'DETALLE:',
       ...ultimoPedidoGuardado.items.map(
@@ -1250,6 +1276,10 @@ useEffect(() => {
 
 const fechaSeleccionadaMedias =
   fechaConsultaMedias || estimadosAdmin[0]?.fecha_entrega || ''
+const cambiosMediasFecha = edicionesMediasAdmin[fechaSeleccionadaMedias] || {}
+const cantidadCambiosMedias = Object.keys(cambiosMediasFecha).length
+const estimadosFecha = estimadosAdmin.filter(e => e.fecha_entrega === fechaSeleccionadaMedias)
+const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.cantidad || 0), 0)
   const botonesRapidos = getBotonesRapidos()
 
   if (!usuario || !perfil) {
@@ -1293,11 +1323,12 @@ const fechaSeleccionadaMedias =
   }
 
   return (
-  <div style={styles.page}>
+  <div style={{ ...styles.page, maxWidth: esAdmin ? 760 : styles.page.maxWidth }}>
     <div style={{ ...styles.infoBox, position: 'relative', padding: '12px 15px' }}>
 
   <button
     onClick={logout}
+    disabled={guardandoPedido || guardandoMediasAdmin}
     style={{
       ...styles.buttonSecondary,
       position: 'absolute',
@@ -1509,7 +1540,11 @@ const fechaSeleccionadaMedias =
 
   <select
     value={fechaConsultaMedias}
-    onChange={(e) => setFechaConsultaMedias(e.target.value)}
+    onChange={(e) => {
+      setFechaConsultaMedias(e.target.value)
+      setMensajeMediasAdmin('')
+    }}
+    disabled={guardandoMediasAdmin}
     style={{
   ...styles.input,
   width: 'auto',
@@ -1518,7 +1553,7 @@ const fechaSeleccionadaMedias =
   margin: 0,
 }}
   >
-    <option value="">Última dis.</option>
+    <option value="">Última{estimadosAdmin[0]?.fecha_entrega ? ' (' + estimadosAdmin[0].fecha_entrega.split('-').reverse().slice(0, 2).join('/') + ')' : ''}</option>
     {[...new Set(estimadosAdmin.map((e) => e.fecha_entrega))]
       .sort()
       .reverse()
@@ -1531,6 +1566,7 @@ const fechaSeleccionadaMedias =
 
   <button
   onClick={cargarEstimadosAdmin}
+  disabled={guardandoMediasAdmin}
   style={{
     ...styles.buttonSecondary,
     width: 'auto',
@@ -1575,187 +1611,102 @@ const fechaSeleccionadaMedias =
 })()}
 
 <div style={{
+  display: 'flex', alignItems: 'baseline', justifyContent: 'space-between',
+  flexWrap: 'wrap', gap: 8, padding: '6px 0 10px',
+}}>
+  <div style={{ fontSize: 15 }}>
+    <strong>Total de medias: </strong>
+    <strong style={{ fontSize: 23, color: '#111827' }}>{totalMediasFecha}</strong>
+  </div>
+  <span style={{ fontSize: 12, color: '#475569' }}>
+    Registros: {estimadosFecha.length}/{sucursales.length}
+  </span>
+</div>
+
+<div style={{
   display: 'grid',
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-  gap: 4,
+  gap: 6,
   alignItems: 'start',
 }}>
-  <div style={styles.tableWrap}>
-  <table style={{
-  ...styles.table,
-  width: '100%',
-  minWidth: 0,
-  tableLayout: 'fixed'
-}}>
-    <thead>
-      <tr>
-        <th style={styles.thtd}>Sucursal</th>
-<th style={styles.thtd}>Medias</th>
-      </tr>
-    </thead>
-    <tbody>
-      {sucursales.slice(0, Math.ceil(sucursales.length / 2)).map((sucursal) => {
-const fecha = fechaSeleccionadaMedias
-
-        const estimado = estimadosAdmin.find(
-          (e) =>
-            Number(e.sucursal_id) === Number(sucursal.id) &&
-            e.fecha_entrega === fecha
-        )
-
+  {[sucursales.slice(0, Math.ceil(sucursales.length / 2)),
+    sucursales.slice(Math.ceil(sucursales.length / 2))].map((grupo, index) => (
+    <div key={index} style={{ minWidth: 0, border: '1px solid #d9d9d9', borderRadius: 8, overflow: 'hidden' }}>
+      <div style={{
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+        background: '#f1f5f9', padding: '6px 5px', fontSize: 12, fontWeight: 'bold',
+        gap: 4,
+      }}>
+        <span>Sucursal</span><span>Medias</span>
+      </div>
+      {grupo.map(sucursal => {
+        const estimado = estimadosFecha.find(e => String(e.sucursal_id) === String(sucursal.id))
+        const cambio = cambiosMediasFecha[sucursal.id]
         return (
-          <tr key={sucursal.id}>
-            <td style={styles.thtd}>{sucursal.nombre}</td>
-            
-            
-<td style={{ ...styles.thtd, padding: 4 }}>
-  <div style={{
-    display: 'flex',
-    alignItems: 'center',
-    gap: 5
-  }}>
-    <input
-      type="number"
-      min="0"
-      step="1"
-      value={
-        edicionesMediasAdmin[sucursal.id] ??
-        (estimado ? String(estimado.cantidad) : '')
-      }
-      onChange={(e) =>
-        setEdicionesMediasAdmin((anterior) => ({
-          ...anterior,
-          [sucursal.id]: e.target.value,
-        }))
-      }
-      placeholder="—"
-      style={{
-  ...styles.input,
-  width: 42,
-  minWidth: 0,
-  padding: '5px 3px',
-  marginBottom: 0,
-  fontSize: 13,
-  textAlign: 'center',
-  boxSizing: 'border-box'
-}}
-    />
+          <div key={sucursal.id} style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            gap: 4, padding: '4px 5px', borderTop: '1px solid #e2e8f0',
+            backgroundColor: cambio ? '#fff7db' : 'white',
+          }}>
+            <span style={{
+              minWidth: 0, fontSize: 14, fontWeight: 500, lineHeight: 1.15,
+              overflowWrap: 'anywhere', color: estimado ? '#111827' : '#b91c1c',
+            }}>{sucursal.nombre}</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              aria-label={'Medias de ' + sucursal.nombre}
+              value={cambio?.valor ?? String(estimado?.cantidad ?? '')}
+              onChange={e => {
+                if (/^\d*$/.test(e.target.value)) cambiarCantidadMediasAdmin(sucursal, estimado, e.target.value)
+              }}
+              onFocus={e => e.target.select()}
+              placeholder="—"
+              disabled={!fechaSeleccionadaMedias || guardandoMediasAdmin}
+              style={{
+                ...styles.input, flex: '0 0 48px', width: 48, minWidth: 0,
+                padding: '5px 2px', margin: 0, fontSize: 18,
+                fontWeight: 'bold', textAlign: 'center',
+                backgroundColor: cambio ? '#fff7db' : '#f8fafc',
+                borderColor: cambio ? '#d97706' : '#cbd5e1',
+              }}
+            />
+          </div>
+        )
+      })}
+    </div>
+  ))}
+</div>
+<div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
+  <button
+    onClick={guardarEdicionesMediasAdmin}
+    disabled={!cantidadCambiosMedias || guardandoMediasAdmin}
+    style={{
+      ...styles.button, flex: '1 1 155px', width: 'auto', margin: 0,
+      padding: '10px', fontSize: 14, opacity: !cantidadCambiosMedias || guardandoMediasAdmin ? 0.5 : 1,
+    }}
+  >
+    {guardandoMediasAdmin ? 'Guardando…' : 'Guardar cambios' + (cantidadCambiosMedias ? ' (' + cantidadCambiosMedias + ')' : '')}
+  </button>
+  {cantidadCambiosMedias > 0 && (
     <button
-      onClick={() => guardarEdicionMediasAdmin(sucursal.id)}
-      style={{
-  ...styles.buttonSmall,
-  width: 'auto',
-  padding: '6px 5px',
-  margin: 0,
-  minWidth: 0,
-  fontSize: 11,
-  whiteSpace: 'nowrap'
-}}
-    >
-      Guardar
-    </button>
-  </div>
-</td>
-
-          </tr>
-        )
-      })}
-        </tbody>
-  </table>
+      onClick={() => {
+        if (!window.confirm('¿Descartar los cambios sin guardar de esta fecha?')) return
+        setEdicionesMediasAdmin(anterior => {
+          const nuevos = { ...anterior }
+          delete nuevos[fechaSeleccionadaMedias]
+          return nuevos
+        })
+        setMensajeMediasAdmin('')
+        cargarEstimadosAdmin()
+      }}
+      disabled={guardandoMediasAdmin}
+      style={{ ...styles.buttonSecondary, width: 'auto', margin: 0, padding: '9px', fontSize: 13 }}
+    >Descartar</button>
+  )}
 </div>
-
-<div style={styles.tableWrap}>
-  <table style={{
-  ...styles.table,
-  width: '100%',
-  minWidth: 0,
-  tableLayout: 'fixed'
-}}>
-    <thead>
-      <tr>
-        <th style={styles.thtd}>Sucursal</th>
-        <th style={styles.thtd}>Medias</th>
-      </tr>
-    </thead>
-    <tbody>
-      {sucursales.slice(Math.ceil(sucursales.length / 2)).map((sucursal) => {
-        const fecha = fechaSeleccionadaMedias
-
-        const estimado = estimadosAdmin.find(
-          (e) =>
-            Number(e.sucursal_id) === Number(sucursal.id) &&
-            e.fecha_entrega === fecha
-        )
-
-        return (
-          <tr key={sucursal.id}>
-            <td style={styles.thtd}>{sucursal.nombre}</td>
-            
-            <td style={{ ...styles.thtd, padding: 4 }}>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-              }}>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={
-                    edicionesMediasAdmin[sucursal.id] ??
-                    (estimado ? String(estimado.cantidad) : '')
-                  }
-                  onChange={(e) =>
-                    setEdicionesMediasAdmin((anterior) => ({
-                      ...anterior,
-                      [sucursal.id]: e.target.value,
-                    }))
-                  }
-                  placeholder="—"
-                  style={{
-  ...styles.input,
-  width: 32,
-  minWidth: 0,
-  padding: '4px 2px',
-  marginBottom: 0,
-  fontSize: 12,
-  textAlign: 'center',
-  boxSizing: 'border-box'
-}}
-                />
-                <button
-                  onClick={() => guardarEdicionMediasAdmin(sucursal.id)}
-                  style={{
-  ...styles.buttonSmall,
-  width: 'auto',
-  padding: '4px 2px',
-  margin: 0,
-  minWidth: 0,
-  fontSize: 11,
-  whiteSpace: 'nowrap'
-}}
-                >
-                  Guardar
-                </button>
-              </div>
-            </td>
-          </tr>
-        )
-      })}
-    </tbody>
-  </table>
-</div>
-</div>
-<p>
-  <strong>Total de medias:</strong>{' '}
-  {estimadosAdmin
-    .filter((e) => e.fecha_entrega === fechaSeleccionadaMedias)
-    .reduce((total, e) => total + Number(e.cantidad || 0), 0)}
-</p>
-
-    <p>
-      <strong>Total de registros:</strong> {estimadosAdmin.filter((e) => e.fecha_entrega === fechaSeleccionadaMedias).length}
-    </p>
+{mensajeMediasAdmin && <p role="status" style={{ margin: '8px 0 0', fontSize: 13, fontWeight: 600 }}>{mensajeMediasAdmin}</p>}
   </div>
 )}
       {perfil.role === 'admin' && (
@@ -1980,33 +1931,36 @@ window.open(enlace, '_blank')
 
       <div style={styles.card}>
         <h2 style={styles.subtitle}>Nuevo pedido</h2>
+        {esAdmin && (
+          <div style={{ marginBottom: 12, padding: 10, background: '#f1f5f9', borderRadius: 8 }}>
+            <label htmlFor="sucursal-pedido-admin" style={{ display: 'block', fontWeight: 'bold', marginBottom: 6 }}>
+              Sucursal del pedido
+            </label>
+            <select
+              id="sucursal-pedido-admin"
+              value={sucursalPedidoAdmin}
+              onChange={e => cambiarSucursalPedidoAdmin(e.target.value)}
+              disabled={pedidoConfirmado || guardandoPedido}
+              style={{ ...styles.input, marginBottom: 4 }}
+            >
+              <option value="">Seleccionar sucursal</option>
+              {sucursales.map(s => <option key={s.id} value={String(s.id)}>{s.nombre}</option>)}
+            </select>
+            <div style={{ fontSize: 12, color: '#475569' }}>
+              {nombreSucursalDestino ? 'Pedido para ' + nombreSucursalDestino + ' · Cargado por administrador' : 'Elegí la sucursal que no pudo cargar su pedido.'}
+            </div>
+          </div>
+        )}
 
         <select
           ref={productoRef}
           value={productoSeleccionado}
           onChange={(e) => onSeleccionProducto(e.target.value)}
           style={styles.input}
-          disabled={pedidoConfirmado}
+          disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
         >
           <option value="">Seleccionar producto</option>
-          {productos
-  .filter((p) => {
-    const codigo = Number(p.codigo)
-
-    if (codigo !== 62 && codigo !== 592) {
-      return true
-    }
-
-    if (perfil?.role === 'admin') {
-      return true
-    }
-
-    const sucursal = perfil?.sucursales?.nombre
-      ?.trim()
-      .toLowerCase()
-
-    return sucursal === 'salto' || sucursal === 'pergamino'
-  })
+          {productosPermitidos
   .map((p) => (
     <option key={p.id} value={p.id}>
       {p.codigo} - {p.nombre}
@@ -2023,7 +1977,7 @@ window.open(enlace, '_blank')
           value={cantidad}
           onChange={(e) => setCantidad(e.target.value)}
           style={styles.input}
-          disabled={pedidoConfirmado}
+          disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
         />
 
         {botonesRapidos.length > 0 && (
@@ -2034,7 +1988,7 @@ window.open(enlace, '_blank')
                 type="button"
                 onClick={() => setCantidad(String(valor))}
                 style={styles.buttonSmall}
-                disabled={pedidoConfirmado}
+                disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
               >
                 {valor}
               </button>
@@ -2045,7 +1999,7 @@ window.open(enlace, '_blank')
         <button
           onClick={agregarOActualizarItem}
           style={styles.buttonSecondary}
-          disabled={pedidoConfirmado}
+          disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
         >
           {editandoIndex !== null ? 'Actualizar item' : 'Agregar item'}
         </button>
@@ -2055,7 +2009,7 @@ window.open(enlace, '_blank')
           value={observaciones}
           onChange={(e) => setObservaciones(e.target.value)}
           style={styles.textarea}
-          disabled={pedidoConfirmado}
+          disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
         />
 
         <h3>Detalle del pedido actual</h3>
@@ -2088,14 +2042,14 @@ window.open(enlace, '_blank')
                       <button
                         onClick={() => editarItem(index)}
                         style={styles.buttonSmall}
-                        disabled={pedidoConfirmado}
+                        disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
                       >
                         Editar
                       </button>
                       <button
                         onClick={() => eliminarItem(index)}
                         style={styles.buttonDanger}
-                        disabled={pedidoConfirmado}
+                        disabled={pedidoConfirmado || guardandoPedido || (esAdmin && !sucursalDestino)}
                       >
                         Eliminar
                       </button>
@@ -2108,8 +2062,8 @@ window.open(enlace, '_blank')
         )}
 
         {!pedidoConfirmado ? (
-          <button onClick={confirmarPedido} style={styles.button}>
-            Confirmar pedido
+          <button onClick={confirmarPedido} style={styles.button} disabled={guardandoPedido || (esAdmin && !sucursalDestino)}>
+            {guardandoPedido ? 'Guardando…' : esAdmin && nombreSucursalDestino ? 'Confirmar pedido de ' + nombreSucursalDestino : 'Confirmar pedido'}
           </button>
         ) : (
           <>
@@ -2149,6 +2103,11 @@ window.open(enlace, '_blank')
               }}
             >
               <p><strong>Sucursal:</strong> {sucursales.find(s => String(s.id) === String(pedido.sucursal_id))?.nombre || 'Sin identificar'}</p>
+              {autoresPedidos[pedido.usuario_id]?.role === 'admin' && (
+                <p style={{ margin: '4px 0', fontSize: 13, color: '#475569' }}>
+                  Cargado por administrador: {autoresPedidos[pedido.usuario_id].usuario}
+                </p>
+              )}
               <p><strong>Fecha:</strong> {new Date(pedido.created_at).toLocaleString()}</p>
               <p><strong>Observaciones:</strong> {pedido.observaciones || '-'}</p>
 
