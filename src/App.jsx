@@ -618,12 +618,11 @@ useEffect(() => {
   }
 
   const consultarPedidos = async () => {
-    const { desde, hastaExclusivo } = rangoConsolidado(fechaDesde, fechaHasta)
     const { data, error } = await supabase
       .from('pedidos')
       .select('sucursal_id')
-      .gte('created_at', desde)
-      .lt('created_at', hastaExclusivo)
+      .gte('created_at', `${fechaDesde}T00:00:00`)
+      .lte('created_at', `${fechaHasta}T23:59:59`)
 
     if (!vigente) return
 
@@ -717,11 +716,6 @@ setProductos(data || [])
     return
   }
 
-  if (fechaDesde > fechaHasta) {
-    setMensaje('❌ La fecha desde no puede ser posterior a la fecha hasta')
-    return
-  }
-
   const articulos = [
     [14, 'CABEZA CDO. X UNI'],
     [81, 'CHORIZO BOMBON X KG'],
@@ -736,7 +730,8 @@ setProductos(data || [])
     [3, 'MILANESAS CERDO X KG'],
   ]
 
-  const { desde, hastaExclusivo } = rangoConsolidado(fechaDesde, fechaHasta)
+  const desde = `${fechaDesde}T00:00:00`
+  const hasta = `${fechaHasta}T23:59:59`
 
   const { data, error } = await supabase
     .from('pedidos')
@@ -748,7 +743,7 @@ setProductos(data || [])
       )
     `)
     .gte('created_at', desde)
-    .lt('created_at', hastaExclusivo)
+    .lte('created_at', hasta)
 
   if (error) {
     console.error(error)
@@ -1741,7 +1736,7 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
   marginBottom: 10,
 }}>
   <div>
-    <label style={{ fontSize: 12 }}>Desde (12:01 hs)</label>
+    <label style={{ fontSize: 12 }}>Desde</label>
     <input
       type="date"
       value={fechaDesde}
@@ -1757,7 +1752,7 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
   </div>
 
   <div>
-    <label style={{ fontSize: 12 }}>Hasta (fin del día)</label>
+    <label style={{ fontSize: 12 }}>Hasta</label>
     <input
       type="date"
       value={fechaHasta}
@@ -1827,6 +1822,9 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
     Resumen de producción
   </button>
 </div>
+<p style={{ fontSize: 12, margin: '6px 0 0', textAlign: 'center' }}>
+  Solo Excel: desde las 12:01 hs del primer día.
+</p>
                 </div>
       )}
 
@@ -1888,7 +1886,7 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
     onClick={() => {
       const texto = [
         'RESUMEN DE PRODUCCIÓN',
-        `Período: ${fechaDesde} 12:01 hs al ${fechaHasta} (fin del día)`,
+        `Período: ${fechaDesde} al ${fechaHasta}`,
         '',
         ...resumenProduccion.map(
           (item) => `${item.codigo} - ${item.articulo}: ${item.cantidad}`
@@ -1909,7 +1907,7 @@ window.open(enlace, '_blank')
 </div>
 
           <p>
-            Período: {fechaDesde} 12:01 hs al {fechaHasta} (fin del día)
+            Período: {fechaDesde} al {fechaHasta}
           </p>
 
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
