@@ -5,6 +5,16 @@ import logo from './assets/logo.png'
 
 const WHATSAPP_NUMBER = '549247415473256'
 
+// El período del consolidado se interpreta en horario de Argentina.
+const rangoConsolidado = (fechaDesde, fechaHasta) => {
+  const diaSiguiente = new Date(`${fechaHasta}T00:00:00Z`)
+  diaSiguiente.setUTCDate(diaSiguiente.getUTCDate() + 1)
+  return {
+    desde: `${fechaDesde}T12:01:00-03:00`,
+    hastaExclusivo: `${diaSiguiente.toISOString().slice(0, 10)}T00:00:00-03:00`,
+  }
+}
+
 const styles = {
   page: {
     padding: 16,
@@ -608,11 +618,12 @@ useEffect(() => {
   }
 
   const consultarPedidos = async () => {
+    const { desde, hastaExclusivo } = rangoConsolidado(fechaDesde, fechaHasta)
     const { data, error } = await supabase
       .from('pedidos')
       .select('sucursal_id')
-      .gte('created_at', `${fechaDesde}T00:00:00`)
-      .lte('created_at', `${fechaHasta}T23:59:59`)
+      .gte('created_at', desde)
+      .lt('created_at', hastaExclusivo)
 
     if (!vigente) return
 
@@ -706,6 +717,11 @@ setProductos(data || [])
     return
   }
 
+  if (fechaDesde > fechaHasta) {
+    setMensaje('❌ La fecha desde no puede ser posterior a la fecha hasta')
+    return
+  }
+
   const articulos = [
     [14, 'CABEZA CDO. X UNI'],
     [81, 'CHORIZO BOMBON X KG'],
@@ -720,8 +736,7 @@ setProductos(data || [])
     [3, 'MILANESAS CERDO X KG'],
   ]
 
-  const desde = `${fechaDesde}T00:00:00`
-  const hasta = `${fechaHasta}T23:59:59`
+  const { desde, hastaExclusivo } = rangoConsolidado(fechaDesde, fechaHasta)
 
   const { data, error } = await supabase
     .from('pedidos')
@@ -733,7 +748,7 @@ setProductos(data || [])
       )
     `)
     .gte('created_at', desde)
-    .lte('created_at', hasta)
+    .lt('created_at', hastaExclusivo)
 
   if (error) {
     console.error(error)
@@ -777,8 +792,12 @@ setProductos(data || [])
     return
   }
 
-  const desde = `${fechaDesde}T00:00:00`
-  const hasta = `${fechaHasta}T23:59:59`
+  if (fechaDesde > fechaHasta) {
+    setMensaje('❌ La fecha desde no puede ser posterior a la fecha hasta')
+    return
+  }
+
+  const { desde, hastaExclusivo } = rangoConsolidado(fechaDesde, fechaHasta)
 
   let query = supabase
     .from('pedidos')
@@ -795,7 +814,7 @@ setProductos(data || [])
       )
     `)
     .gte('created_at', desde)
-    .lte('created_at', hasta)
+    .lt('created_at', hastaExclusivo)
     .order('created_at', { ascending: false })
 
   if (sucursalFiltro) {
@@ -1722,7 +1741,7 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
   marginBottom: 10,
 }}>
   <div>
-    <label style={{ fontSize: 12 }}>Desde</label>
+    <label style={{ fontSize: 12 }}>Desde (12:01 hs)</label>
     <input
       type="date"
       value={fechaDesde}
@@ -1738,7 +1757,7 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
   </div>
 
   <div>
-    <label style={{ fontSize: 12 }}>Hasta</label>
+    <label style={{ fontSize: 12 }}>Hasta (fin del día)</label>
     <input
       type="date"
       value={fechaHasta}
@@ -1869,7 +1888,7 @@ const totalMediasFecha = estimadosFecha.reduce((total, e) => total + Number(e.ca
     onClick={() => {
       const texto = [
         'RESUMEN DE PRODUCCIÓN',
-        `Período: ${fechaDesde} al ${fechaHasta}`,
+        `Período: ${fechaDesde} 12:01 hs al ${fechaHasta} (fin del día)`,
         '',
         ...resumenProduccion.map(
           (item) => `${item.codigo} - ${item.articulo}: ${item.cantidad}`
@@ -1890,7 +1909,7 @@ window.open(enlace, '_blank')
 </div>
 
           <p>
-            Período: {fechaDesde} al {fechaHasta}
+            Período: {fechaDesde} 12:01 hs al {fechaHasta} (fin del día)
           </p>
 
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
